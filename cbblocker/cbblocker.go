@@ -43,8 +43,14 @@ func (b *Blocker) Blockit(ctx context.Context) <-chan struct{} {
 		return out
 	}
 
-	ctx, cancel := context.WithCancelCause(ctx)
-	callbackCtx := mergedContext{Context: ctx, base: b.ctx}
+	causeCtx, cancel := context.WithCancelCause(context.Background())
+	callbackCtx := &mergedContext{
+		Context: causeCtx,
+		call:    ctx,
+		base:    b.ctx,
+		done:    make(chan struct{}),
+		cancel:  cancel,
+	}
 	done := make(chan struct{})
 
 	go func() {
@@ -75,15 +81,20 @@ func (b *Blocker) Blockit(ctx context.Context) <-chan struct{} {
 
 	go func() {
 		defer close(out)
-		defer cancel(nil)
 
 		select {
 		case <-ctx.Done():
+			callbackCtx.finish(ctx.Err(), context.Cause(ctx))
 		case <-b.ctx.Done():
-			cancel(context.Cause(b.ctx))
+			callbackCtx.finish(b.ctx.Err(), context.Cause(b.ctx))
 		case <-done:
-			if b.ctx.Err() != nil {
-				cancel(context.Cause(b.ctx))
+			switch {
+			case ctx.Err() != nil:
+				callbackCtx.finish(ctx.Err(), context.Cause(ctx))
+			case b.ctx.Err() != nil:
+				callbackCtx.finish(b.ctx.Err(), context.Cause(b.ctx))
+			default:
+				callbackCtx.finish(context.Canceled, context.Canceled)
 			}
 		}
 	}()
@@ -93,11 +104,23 @@ func (b *Blocker) Blockit(ctx context.Context) <-chan struct{} {
 
 type mergedContext struct {
 	context.Context
+	call context.Context
 	base context.Context
+
+	// A separate done channel makes derived contexts observe this context's Err.
+	done   chan struct{}
+	cancel context.CancelCauseFunc
+	err    error
 }
 
-func (c mergedContext) Deadline() (time.Time, bool) {
-	deadline, ok := c.Context.Deadline()
+func (c *mergedContext) finish(err, cause error) {
+	c.err = err
+	c.cancel(cause)
+	close(c.done)
+}
+
+func (c *mergedContext) Deadline() (time.Time, bool) {
+	deadline, ok := c.call.Deadline()
 	baseDeadline, baseOK := c.base.Deadline()
 	if baseOK && (!ok || baseDeadline.Before(deadline)) {
 		return baseDeadline, true
@@ -106,8 +129,26 @@ func (c mergedContext) Deadline() (time.Time, bool) {
 	return deadline, ok
 }
 
-func (c mergedContext) Value(key any) any {
+func (c *mergedContext) Done() <-chan struct{} {
+	return c.done
+}
+
+func (c *mergedContext) Err() error {
+	select {
+	case <-c.done:
+		return c.err
+	default:
+		return nil
+	}
+}
+
+func (c *mergedContext) Value(key any) any {
 	value := c.Context.Value(key)
+	if value != nil {
+		return value
+	}
+
+	value = c.call.Value(key)
 	if value != nil {
 		return value
 	}
