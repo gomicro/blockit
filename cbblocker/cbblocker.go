@@ -2,8 +2,13 @@ package cbblocker
 
 import (
 	"context"
+	"errors"
+	"fmt"
 	"time"
 )
+
+// ErrInvalidPollInterval indicates that a poll interval is not positive.
+var ErrInvalidPollInterval = errors.New("poll interval must be positive")
 
 // Blocker polls a callback until it succeeds or its context is canceled.
 type Blocker struct {
@@ -15,13 +20,18 @@ type Blocker struct {
 // New polls callback until it returns nil or either the constructor
 // context or blocking-call context is canceled. Callbacks must honor their
 // context to stop an in-flight call. Blocking-call context values take
-// precedence over constructor context values.
-func New(ctx context.Context, callback func(context.Context) error, poll time.Duration) *Blocker {
+// precedence over constructor context values. New returns ErrInvalidPollInterval
+// if poll is not positive.
+func New(ctx context.Context, callback func(context.Context) error, poll time.Duration) (*Blocker, error) {
+	if poll <= 0 {
+		return nil, fmt.Errorf("creating callback blocker: %w", ErrInvalidPollInterval)
+	}
+
 	return &Blocker{
 		ctx:      ctx,
 		callback: callback,
 		duration: poll,
-	}
+	}, nil
 }
 
 // Blockit closes its completion channel when polling finishes or

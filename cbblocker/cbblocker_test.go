@@ -33,11 +33,61 @@ func waitSignal(t *testing.T, signal <-chan struct{}) {
 	}
 }
 
+func newBlocker(t *testing.T, ctx context.Context, callback func(context.Context) error, poll time.Duration) *cbblocker.Blocker {
+	t.Helper()
+
+	blocker, err := cbblocker.New(ctx, callback, poll)
+	if err != nil {
+		t.Fatalf("creating blocker: %v", err)
+	}
+
+	return blocker
+}
+
+func TestNewPollInterval(t *testing.T) {
+	t.Parallel()
+
+	tests := []struct {
+		name    string
+		poll    time.Duration
+		wantErr bool
+	}{
+		{name: "zero", poll: 0, wantErr: true},
+		{name: "negative", poll: -time.Nanosecond, wantErr: true},
+		{name: "positive", poll: time.Nanosecond},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+
+			blocker, err := cbblocker.New(context.Background(), func(context.Context) error {
+				return nil
+			}, tt.poll)
+			if tt.wantErr {
+				if !errors.Is(err, cbblocker.ErrInvalidPollInterval) {
+					t.Errorf("error = %v, want invalid poll interval", err)
+				}
+				if blocker != nil {
+					t.Error("invalid interval returned a blocker")
+				}
+				return
+			}
+
+			if err != nil {
+				t.Fatalf("creating blocker: %v", err)
+			}
+			if blocker == nil {
+				t.Fatal("positive interval did not return a blocker")
+			}
+		})
+	}
+}
+
 func TestCallbackRetry(t *testing.T) {
 	t.Parallel()
 
 	var attempts int32
-	b := cbblocker.New(context.Background(), func(context.Context) error {
+	b := newBlocker(t, context.Background(), func(context.Context) error {
 		if atomic.AddInt32(&attempts, 1) < 3 {
 			return errors.New("not ready")
 		}
@@ -56,7 +106,7 @@ func TestCallbackCancellationStopsRetry(t *testing.T) {
 
 	started := make(chan struct{})
 	var attempts int32
-	b := cbblocker.New(context.Background(), func(context.Context) error {
+	b := newBlocker(t, context.Background(), func(context.Context) error {
 		if atomic.AddInt32(&attempts, 1) == 1 {
 			close(started)
 		}
@@ -86,7 +136,6 @@ func TestCallbackCancellationInterruptsContextAwareCallback(t *testing.T) {
 		{name: "constructor", constructor: true},
 		{name: "call"},
 	} {
-		tt := tt
 		t.Run(tt.name, func(t *testing.T) {
 			t.Parallel()
 
@@ -96,7 +145,7 @@ func TestCallbackCancellationInterruptsContextAwareCallback(t *testing.T) {
 			defer cancel()
 			started := make(chan struct{})
 			stopped := make(chan struct{})
-			b := cbblocker.New(base, func(ctx context.Context) error {
+			b := newBlocker(t, base, func(ctx context.Context) error {
 				close(started)
 				<-ctx.Done()
 				close(stopped)
@@ -140,7 +189,7 @@ func TestCallbackReceivesCancellationCause(t *testing.T) {
 			defer cancel(nil)
 			started := make(chan struct{})
 			causes := make(chan error, 1)
-			b := cbblocker.New(base, func(ctx context.Context) error {
+			b := newBlocker(t, base, func(ctx context.Context) error {
 				close(started)
 				<-ctx.Done()
 				causes <- context.Cause(ctx)
@@ -176,7 +225,7 @@ func TestCallbackCauseWhenPollingStopsOnConstructorCancellation(t *testing.T) {
 	defer cancelBase(nil)
 	started := make(chan struct{})
 	contexts := make(chan context.Context, 1)
-	b := cbblocker.New(base, func(ctx context.Context) error {
+	b := newBlocker(t, base, func(ctx context.Context) error {
 		contexts <- ctx
 		close(started)
 		<-base.Done()
@@ -203,7 +252,7 @@ func TestCallbackReceivesConstructorDeadlineCause(t *testing.T) {
 	defer cancel()
 	started := make(chan struct{})
 	causes := make(chan error, 1)
-	b := cbblocker.New(base, func(ctx context.Context) error {
+	b := newBlocker(t, base, func(ctx context.Context) error {
 		close(started)
 		<-ctx.Done()
 		causes <- context.Cause(ctx)
@@ -234,7 +283,6 @@ func TestCanceledCallbackDoesNotStart(t *testing.T) {
 		{name: "constructor", constructor: true},
 		{name: "call"},
 	} {
-		tt := tt
 		t.Run(tt.name, func(t *testing.T) {
 			t.Parallel()
 
@@ -248,7 +296,7 @@ func TestCanceledCallbackDoesNotStart(t *testing.T) {
 				cancel()
 			}
 			var attempts int32
-			b := cbblocker.New(base, func(context.Context) error {
+			b := newBlocker(t, base, func(context.Context) error {
 				atomic.AddInt32(&attempts, 1)
 				return nil
 			}, time.Second)
@@ -271,7 +319,7 @@ func TestUncooperativeCallbackDoesNotBlockCancellation(t *testing.T) {
 		close(release)
 		waitSignal(t, stopped)
 	})
-	b := cbblocker.New(context.Background(), func(context.Context) error {
+	b := newBlocker(t, context.Background(), func(context.Context) error {
 		close(started)
 		<-release
 		close(stopped)
@@ -290,7 +338,7 @@ func TestAbandonedCompletion(t *testing.T) {
 	t.Parallel()
 
 	called := make(chan struct{})
-	b := cbblocker.New(context.Background(), func(context.Context) error {
+	b := newBlocker(t, context.Background(), func(context.Context) error {
 		close(called)
 		return nil
 	}, time.Second)
@@ -325,7 +373,7 @@ func TestCallbackContextCombinesValuesAndDeadlines(t *testing.T) {
 		hasLimit bool
 	}
 	values := make(chan observed, 1)
-	b := cbblocker.New(base, func(ctx context.Context) error {
+	b := newBlocker(t, base, func(ctx context.Context) error {
 		deadline, ok := ctx.Deadline()
 		values <- observed{
 			base:     ctx.Value(key("base")),
