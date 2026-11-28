@@ -15,11 +15,11 @@ type testBlocker struct {
 	done        <-chan struct{}
 	started     chan struct{}
 	startedOnce sync.Once
-	calls       int32
+	calls       atomic.Int32
 }
 
 func (b *testBlocker) Blockit(context.Context) <-chan struct{} {
-	atomic.AddInt32(&b.calls, 1)
+	b.calls.Add(1)
 	if b.started != nil {
 		b.startedOnce.Do(func() {
 			close(b.started)
@@ -61,8 +61,7 @@ func TestMultiBlockerWaitsForAll(t *testing.T) {
 	startedSecond := make(chan struct{})
 	b := blockit.MultiBlocker{}
 	b.Add(&testBlocker{done: first, started: startedFirst}, &testBlocker{done: second, started: startedSecond})
-	ctx, cancel := context.WithCancel(context.Background())
-	defer cancel()
+	ctx := t.Context()
 	done := b.Blockit(ctx)
 	waitSignal(t, startedFirst)
 	waitSignal(t, startedSecond)
@@ -104,7 +103,8 @@ func TestMultiBlockerAlreadyCanceled(t *testing.T) {
 	cancel()
 
 	waitClosed(t, b.Blockit(ctx))
-	if got := atomic.LoadInt32(&child.calls); got != 0 {
+	got := child.calls.Load()
+	if got != 0 {
 		t.Errorf("child calls = %d, want 0", got)
 	}
 }
@@ -118,12 +118,16 @@ func TestMultiBlockerPropagatesContext(t *testing.T) {
 	defer cancel()
 	values := make(chan any, 1)
 	stopped := make(chan struct{})
-	child := cbblocker.New(context.Background(), func(ctx context.Context) error {
+	child, err := cbblocker.New(context.Background(), func(ctx context.Context) error {
 		values <- ctx.Value(key{})
 		<-ctx.Done()
 		close(stopped)
 		return ctx.Err()
 	}, time.Second)
+	if err != nil {
+		t.Fatalf("creating callback blocker: %v", err)
+	}
+
 	var b blockit.MultiBlocker
 	b.Add(child)
 	done := b.Blockit(ctx)
@@ -158,8 +162,7 @@ func TestMultiBlockerUsesIndependentSnapshots(t *testing.T) {
 	addedBlocker := &testBlocker{done: added, started: addedStarted}
 	var b blockit.MultiBlocker
 	b.Add(&testBlocker{done: first})
-	ctx, cancel := context.WithCancel(context.Background())
-	defer cancel()
+	ctx := t.Context()
 
 	firstCall := b.Blockit(ctx)
 	b.Add(addedBlocker)
@@ -176,7 +179,8 @@ func TestMultiBlockerUsesIndependentSnapshots(t *testing.T) {
 
 	close(added)
 	waitClosed(t, secondCall)
-	if got := atomic.LoadInt32(&addedBlocker.calls); got != 1 {
+	got := addedBlocker.calls.Load()
+	if got != 1 {
 		t.Errorf("added blocker calls = %d, want 1", got)
 	}
 }
@@ -196,7 +200,7 @@ func TestMultiBlockerConcurrentAddAndBlockit(t *testing.T) {
 	go func() {
 		defer workers.Done()
 		<-start
-		for i := 0; i < 200; i++ {
+		for range 200 {
 			b.Add(child)
 		}
 	}()
@@ -204,7 +208,7 @@ func TestMultiBlockerConcurrentAddAndBlockit(t *testing.T) {
 	go func() {
 		defer workers.Done()
 		<-start
-		for i := 0; i < 200; i++ {
+		for range 200 {
 			<-b.Blockit(context.Background())
 		}
 	}()

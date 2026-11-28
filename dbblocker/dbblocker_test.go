@@ -67,6 +67,17 @@ func newDB(t *testing.T, ping func(context.Context) error) *sql.DB {
 	return db
 }
 
+func newBlocker(t *testing.T, ctx context.Context, db *sql.DB) blockit.Blocker {
+	t.Helper()
+
+	blocker, err := dbblocker.New(ctx, db)
+	if err != nil {
+		t.Fatalf("creating database blocker: %v", err)
+	}
+
+	return blocker
+}
+
 func waitClosed(t *testing.T, done <-chan struct{}) {
 	t.Helper()
 
@@ -98,7 +109,7 @@ func TestDatabaseBlocker(t *testing.T) {
 		atomic.AddInt32(&calls, 1)
 		return nil
 	})
-	waitClosed(t, dbblocker.New(context.Background(), db).Blockit(context.Background()))
+	waitClosed(t, newBlocker(t, context.Background(), db).Blockit(context.Background()))
 	if got := atomic.LoadInt32(&calls); got != 1 {
 		t.Errorf("ping calls = %d, want 1", got)
 	}
@@ -111,7 +122,7 @@ func TestDatabaseInMultiBlocker(t *testing.T) {
 		return nil
 	})
 	var b blockit.MultiBlocker
-	b.Add(dbblocker.New(context.Background(), db))
+	b.Add(newBlocker(t, context.Background(), db))
 	waitClosed(t, b.Blockit(context.Background()))
 }
 
@@ -125,7 +136,6 @@ func TestDatabaseContextCancellation(t *testing.T) {
 		{name: "constructor", constructor: true},
 		{name: "call"},
 	} {
-		tt := tt
 		t.Run(tt.name, func(t *testing.T) {
 			t.Parallel()
 
@@ -142,7 +152,7 @@ func TestDatabaseContextCancellation(t *testing.T) {
 				return ctx.Err()
 			})
 
-			done := dbblocker.New(base, db).Blockit(ctx)
+			done := newBlocker(t, base, db).Blockit(ctx)
 			waitSignal(t, started)
 			if tt.constructor {
 				cancelBase()
@@ -173,7 +183,7 @@ func TestDatabaseReceivesConstructorCancellationCause(t *testing.T) {
 		causes <- context.Cause(ctx)
 		return ctx.Err()
 	})
-	done := dbblocker.New(base, db).Blockit(context.Background())
+	done := newBlocker(t, base, db).Blockit(context.Background())
 	waitSignal(t, started)
 
 	cause := errors.New("shared shutdown")
@@ -200,7 +210,6 @@ func TestDatabaseAlreadyCanceled(t *testing.T) {
 		{name: "constructor", constructor: true},
 		{name: "call"},
 	} {
-		tt := tt
 		t.Run(tt.name, func(t *testing.T) {
 			t.Parallel()
 
@@ -219,7 +228,7 @@ func TestDatabaseAlreadyCanceled(t *testing.T) {
 				return nil
 			})
 
-			waitClosed(t, dbblocker.New(base, db).Blockit(ctx))
+			waitClosed(t, newBlocker(t, base, db).Blockit(ctx))
 			if got := atomic.LoadInt32(&calls); got != 0 {
 				t.Errorf("ping calls = %d, want 0", got)
 			}
