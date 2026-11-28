@@ -67,3 +67,10 @@ golangci-lint run
 - Keep tests parallel-safe and exercise concurrent changes with the race detector.
 
 </KeyConventions>
+
+<Maintenance>
+Keep this file accurate and useful as the repository evolves. When changes or
+conversations establish confirmed, durable repository-wide facts or conventions,
+update this file and remove stale guidance. Follow the agreed change scope and
+approval workflow.
+</Maintenance>
