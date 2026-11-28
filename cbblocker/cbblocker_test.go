@@ -250,26 +250,139 @@ func TestCallbackReceivesConstructorDeadlineCause(t *testing.T) {
 	cause := errors.New("shared deadline")
 	base, cancel := context.WithTimeoutCause(context.Background(), 250*time.Millisecond, cause)
 	defer cancel()
+	call, cancelCall := context.WithCancel(context.Background())
+	defer cancelCall()
 	started := make(chan struct{})
-	causes := make(chan error, 1)
+	type observed struct {
+		ctx        context.Context
+		err        error
+		cause      error
+		childErr   error
+		childCause error
+	}
+	results := make(chan observed, 1)
 	b := newBlocker(t, base, func(ctx context.Context) error {
+		child, cancelChild := context.WithCancel(ctx)
+		defer cancelChild()
 		close(started)
 		<-ctx.Done()
-		causes <- context.Cause(ctx)
+		<-child.Done()
+		results <- observed{
+			ctx:        ctx,
+			err:        ctx.Err(),
+			cause:      context.Cause(ctx),
+			childErr:   child.Err(),
+			childCause: context.Cause(child),
+		}
 		return ctx.Err()
 	}, time.Hour)
 
-	done := b.Blockit(context.Background())
+	done := b.Blockit(call)
 	waitSignal(t, started)
 	waitClosed(t, done)
 
 	select {
-	case got := <-causes:
-		if !errors.Is(got, cause) {
-			t.Errorf("deadline cause = %v, want %v", got, cause)
+	case got := <-results:
+		if !errors.Is(got.err, context.DeadlineExceeded) {
+			t.Errorf("callback error = %v, want deadline exceeded", got.err)
+		}
+		if !errors.Is(got.cause, cause) {
+			t.Errorf("deadline cause = %v, want %v", got.cause, cause)
+		}
+		if !errors.Is(got.childErr, context.DeadlineExceeded) {
+			t.Errorf("child error = %v, want deadline exceeded", got.childErr)
+		}
+		if !errors.Is(got.childCause, cause) {
+			t.Errorf("child cause = %v, want %v", got.childCause, cause)
+		}
+
+		cancelCall()
+		if gotErr := got.ctx.Err(); !errors.Is(gotErr, context.DeadlineExceeded) {
+			t.Errorf("callback error after call cancellation = %v, want deadline exceeded", gotErr)
+		}
+		if gotCause := context.Cause(got.ctx); !errors.Is(gotCause, cause) {
+			t.Errorf("callback cause after call cancellation = %v, want %v", gotCause, cause)
 		}
 	case <-time.After(time.Second):
-		t.Fatal("callback did not report its deadline cause")
+		t.Fatal("callback did not report its deadline error and cause")
+	}
+}
+
+func TestCallbackReceivesCallDeadlineCause(t *testing.T) {
+	t.Parallel()
+
+	cause := errors.New("call deadline")
+	call, cancel := context.WithTimeoutCause(context.Background(), 250*time.Millisecond, cause)
+	defer cancel()
+	type observed struct {
+		err        error
+		cause      error
+		childErr   error
+		childCause error
+	}
+	results := make(chan observed, 1)
+	started := make(chan struct{})
+	b := newBlocker(t, context.Background(), func(ctx context.Context) error {
+		child, cancelChild := context.WithCancel(ctx)
+		defer cancelChild()
+		close(started)
+		<-ctx.Done()
+		<-child.Done()
+		results <- observed{
+			err:        ctx.Err(),
+			cause:      context.Cause(ctx),
+			childErr:   child.Err(),
+			childCause: context.Cause(child),
+		}
+		return ctx.Err()
+	}, time.Hour)
+
+	done := b.Blockit(call)
+	waitSignal(t, started)
+	waitClosed(t, done)
+
+	select {
+	case got := <-results:
+		if !errors.Is(got.err, context.DeadlineExceeded) || !errors.Is(got.childErr, context.DeadlineExceeded) {
+			t.Errorf("callback and child errors = (%v, %v), want deadline exceeded", got.err, got.childErr)
+		}
+		if !errors.Is(got.cause, cause) || !errors.Is(got.childCause, cause) {
+			t.Errorf("callback and child causes = (%v, %v), want %v", got.cause, got.childCause, cause)
+		}
+	case <-time.After(time.Second):
+		t.Fatal("callback did not report its deadline error and cause")
+	}
+}
+
+func TestCallbackCallCancellationRemainsStable(t *testing.T) {
+	t.Parallel()
+
+	base, cancelBase := context.WithCancelCause(context.Background())
+	defer cancelBase(nil)
+	call, cancelCall := context.WithCancelCause(context.Background())
+	defer cancelCall(nil)
+	started := make(chan struct{})
+	contexts := make(chan context.Context, 1)
+	b := newBlocker(t, base, func(ctx context.Context) error {
+		contexts <- ctx
+		close(started)
+		<-ctx.Done()
+		return ctx.Err()
+	}, time.Hour)
+
+	done := b.Blockit(call)
+	waitSignal(t, started)
+	callCause := errors.New("call canceled")
+	cancelCall(callCause)
+	waitClosed(t, done)
+
+	callbackCtx := <-contexts
+	cancelBase(errors.New("base canceled later"))
+	if got := callbackCtx.Err(); !errors.Is(got, context.Canceled) {
+		t.Errorf("callback error = %v, want canceled", got)
+	}
+	if got := context.Cause(callbackCtx); !errors.Is(got, callCause) {
+		t.Errorf("callback cause = %v, want %v", got, callCause)
 	}
 }
 
@@ -371,6 +484,8 @@ func TestCallbackContextCombinesValuesAndDeadlines(t *testing.T) {
 		shared   any
 		deadline time.Time
 		hasLimit bool
+		err      error
+		cause    error
 	}
 	values := make(chan observed, 1)
 	b := newBlocker(t, base, func(ctx context.Context) error {
@@ -381,6 +496,8 @@ func TestCallbackContextCombinesValuesAndDeadlines(t *testing.T) {
 			shared:   ctx.Value(key("shared")),
 			deadline: deadline,
 			hasLimit: ok,
+			err:      ctx.Err(),
+			cause:    context.Cause(ctx),
 		}
 		return nil
 	}, time.Second)
@@ -395,5 +512,8 @@ func TestCallbackContextCombinesValuesAndDeadlines(t *testing.T) {
 	}
 	if !got.hasLimit || !got.deadline.Equal(wantDeadline) {
 		t.Errorf("deadline = (%v, %v), want (%v, true)", got.deadline, got.hasLimit, wantDeadline)
+	}
+	if got.err != nil || got.cause != nil {
+		t.Errorf("active context error and cause = (%v, %v), want nil", got.err, got.cause)
 	}
 }
