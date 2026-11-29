@@ -8,7 +8,7 @@ dependencies. Callers can wait for individual blockers or combine them.
 <TechStack>
 
 - Use latest Go; see `go.mod` for the minimum and `.github/workflows/build.yml` for CI's version.
-- Production code uses the Go standard library; HTTP tests also use Bogus.
+- The gRPC blocker uses `google.golang.org/grpc`; HTTP tests use Bogus.
 - Lint with `golangci-lint` and `.golangci.yml`.
 
 </TechStack>
@@ -48,6 +48,7 @@ golangci-lint run
 - `channelblocker/`: readiness signaled by channel closure.
 - `dbblocker/`: database ping blocker.
 - `fileblocker/`: regular-file presence probes.
+- `grpcblocker/`: gRPC health checks.
 - `httpblocker/`: HTTP readiness probes.
 - `tcpblocker/`: TCP reachability probes.
 - `.github/workflows/`: CI configuration.
