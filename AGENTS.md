@@ -47,6 +47,7 @@ golangci-lint run
 - `cbblocker/`: callback polling and merged context behavior.
 - `channelblocker/`: readiness signaled by channel closure.
 - `dbblocker/`: database ping blocker.
+- `fileblocker/`: regular-file presence probes.
 - `httpblocker/`: HTTP readiness probes.
 - `tcpblocker/`: TCP reachability probes.
 - `.github/workflows/`: CI configuration.
