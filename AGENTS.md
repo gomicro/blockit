@@ -8,7 +8,8 @@ dependencies. Callers can wait for individual blockers or combine them.
 <TechStack>
 
 - Use latest Go; see `go.mod` for the minimum and `.github/workflows/build.yml` for CI's version.
-- Use the Go standard library; lint with `golangci-lint` and `.golangci.yml`.
+- Production code uses the Go standard library; HTTP tests also use Bogus.
+- Lint with `golangci-lint` and `.golangci.yml`.
 
 </TechStack>
 

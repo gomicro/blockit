@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"io"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -14,6 +15,8 @@ import (
 	"github.com/gomicro/blockit"
 	"github.com/gomicro/blockit/cbblocker"
 	"github.com/gomicro/blockit/httpblocker"
+
+	"github.com/gomicro/bogus"
 )
 
 func waitClosed(t *testing.T, done <-chan struct{}, timeout time.Duration) {
@@ -293,7 +296,7 @@ func TestRedirectHandling(t *testing.T) {
 		name      string
 		custom    bool
 		accepted  int
-		wantFinal int32
+		wantFinal int
 	}{
 		{name: "default follows", accepted: http.StatusNoContent, wantFinal: 1},
 		{name: "custom stops", custom: true, accepted: http.StatusFound},
@@ -303,17 +306,18 @@ func TestRedirectHandling(t *testing.T) {
 		t.Run(tt.name, func(t *testing.T) {
 			t.Parallel()
 
-			var finalCalls atomic.Int32
-			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
-				if req.URL.Path == "/ready" {
-					finalCalls.Add(1)
-					w.WriteHeader(http.StatusNoContent)
-					return
-				}
-
-				http.Redirect(w, req, "/ready", http.StatusFound)
-			}))
+			server := bogus.New()
 			t.Cleanup(server.Close)
+
+			redirect := server.AddPath("/")
+			redirect.SetMethods(http.MethodGet)
+			redirect.SetStatus(http.StatusFound)
+			redirect.SetHeaders(map[string]string{"Location": "/ready"})
+			ready := server.AddPath("/ready")
+			ready.SetMethods(http.MethodGet)
+			ready.SetStatus(http.StatusNoContent)
+			host, port := server.HostPort()
+			serverURL := "http://" + net.JoinHostPort(host, port)
 
 			client := &http.Client{
 				Timeout: 2 * time.Second,
@@ -324,16 +328,16 @@ func TestRedirectHandling(t *testing.T) {
 			var blocker blockit.Blocker
 			var err error
 			if tt.custom {
-				blocker, err = httpblocker.NewWithClient(t.Context(), client, server.URL, time.Millisecond, tt.accepted)
+				blocker, err = httpblocker.NewWithClient(t.Context(), client, serverURL, time.Millisecond, tt.accepted)
 			} else {
-				blocker, err = httpblocker.New(t.Context(), server.URL, time.Millisecond, tt.accepted)
+				blocker, err = httpblocker.New(t.Context(), serverURL, time.Millisecond, tt.accepted)
 			}
 			if err != nil {
 				t.Fatalf("creating blocker: %v", err)
 			}
 
 			waitClosed(t, blocker.Blockit(t.Context()), time.Second)
-			if got := finalCalls.Load(); got != tt.wantFinal {
+			if got := ready.Hits(); got != tt.wantFinal {
 				t.Errorf("final endpoint calls = %d, want %d", got, tt.wantFinal)
 			}
 			if client.Timeout != 2*time.Second {
