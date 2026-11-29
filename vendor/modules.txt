@@ -1,0 +1,4 @@
+# github.com/gomicro/bogus v0.2.0
+## explicit; go 1.17
+github.com/gomicro/bogus
+github.com/gomicro/bogus/paths
