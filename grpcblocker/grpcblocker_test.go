@@ -270,7 +270,7 @@ func newServer(t *testing.T, service healthpb.HealthServer) *grpc.ClientConn {
 	t.Cleanup(func() {
 		server.Stop()
 		err := <-stopped
-		if err != nil {
+		if err != nil && !errors.Is(err, grpc.ErrServerStopped) {
 			t.Errorf("serving gRPC: %v", err)
 		}
 	})
