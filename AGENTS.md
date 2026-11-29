@@ -45,6 +45,7 @@ golangci-lint run
 - `blocker.go`, `multiblocker.go`: completion interface and combined blocker.
 - `cbblocker/`: callback polling and merged context behavior.
 - `dbblocker/`: database ping blocker.
+- `httpblocker/`: HTTP readiness probes.
 - `.github/workflows/`: CI configuration.
 
 </RepositoryLayout>
